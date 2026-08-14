@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Seguro - CIA API</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f0f2f5; margin: 0; padding: 20px; display: flex; justify-content: center; }
+        .chat-container { width: 100%; max-width: 600px; background: white; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); display: flex; flex-direction: column; height: 90vh; }
+        .header { background: #0078d4; color: white; padding: 15px; border-radius: 8px 8px 0 0; text-align: center; }
+        .user-setup { padding: 10px 15px; background: #e1dfdd; display: flex; gap: 10px; align-items: center; }
+        .messages-box { flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+        .message-card { background: #f3f2f1; padding: 10px 14px; border-radius: 8px; border-left: 4px solid #8a8886; }
+        .message-card.verified { border-left-color: #107c41; background: #e6f4ea; }
+        .message-card.unverified { border-left-color: #d13438; background: #fde8e8; }
+        .meta { font-size: 0.8em; color: #605e5c; display: flex; justify-content: space-between; margin-bottom: 4px; }
+        .badge { font-size: 0.75em; font-weight: bold; padding: 2px 6px; border-radius: 4px; display: inline-block; margin-bottom: 6px; }
+        .badge-unverified { background: #ffb900; color: #000; }
+        .badge-verified { background: #107c41; color: #fff; }
+        .text { font-size: 1em; color: #201f1e; word-break: break-word; }
+        .input-area { padding: 15px; border-top: 1px solid #e1dfdd; display: flex; gap: 10px; }
+        input, button { padding: 10px; border-radius: 4px; border: 1px solid #ccc; font-size: 1em; }
+        input[type="text"] { flex: 1; }
+        button { background: #0078d4; color: white; border: none; cursor: pointer; }
+        button:hover { background: #005a9e; }
+    </style>
+</head>
+<body>
+
+<div class="chat-container">
+    <div class="header">
+        <h2 style="margin:0;">Chat Seguro CIA Triad</h2>
+    </div>
+
+    <div class="user-setup">
+        <label for="username"><b>Usuario:</b></label>
+        <input type="text" id="username" value="Alice">
+    </div>
+
+    <div class="messages-box" id="messagesBox">
+        <!-- Los mensajes se cargarán dinámicamente -->
+    </div>
+
+    <div class="input-area">
+        <input type="text" id="messageInput" placeholder="Escribe un mensaje seguro...">
+        <button onclick="sendMessage()">Enviar</button>
+    </div>
+</div>
+
+<script>
+    const API_URL = "http://127.0.0.1:8000";
+    let processedMessageIds = new Set();
+
+    // 1. Cifrar, Firmar y Guardar en BD
+    async function sendMessage() {
+        const sender = document.getElementById('username').value.trim();
+        const text = document.getElementById('messageInput').value.trim();
+
+        if (!sender || !text) return;
+
+        try {
+            // A) Cifrar mensaje
+            const encRes = await fetch(`${API_URL}/confidentiality/encrypt`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: text })
+            });
+            const { ciphertext } = await encRes.json();
+
+            // B) Firmar mensaje
+            const signRes = await fetch(`${API_URL}/integrity/sign`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: text })
+            });
+            const { signature } = await signRes.json();
+
+            // C) Guardar en BD
+            await fetch(`${API_URL}/db/messages`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sender, ciphertext, signature })
+            });
+
+            document.getElementById('messageInput').value = '';
+            fetchMessages(); // Actualizar interfaz
+        } catch (err) {
+            console.error("Error al enviar el mensaje:", err);
+        }
+    }
+
+    // 2. Leer desde BD, Mostrar "No verificado", Descifrar y Verificar
+    async function fetchMessages() {
+        try {
+            const res = await fetch(`${API_URL}/db/messages`);
+            const messages = await res.json();
+            const box = document.getElementById('messagesBox');
+
+            for (const msg of messages) {
+                if (processedMessageIds.has(msg.id)) continue;
+                processedMessageIds.add(msg.id);
+
+                // Crear contenedor del mensaje
+                const card = document.createElement('div');
+                card.className = 'message-card';
+                card.id = `msg-${msg.id}`;
+
+                // Requisito: Muestra inicialmente "No verificado"
+                card.innerHTML = `
+                    <div class="meta">
+                        <span><b>${msg.sender}</b></span>
+                        <span>${msg.timestamp}</span>
+                    </div>
+                    <span class="badge badge-unverified" id="badge-${msg.id}">No verificado</span>
+                    <div class="text" id="text-${msg.id}"><i>Descifrando...</i></div>
+                `;
+
+                box.appendChild(card);
+                box.scrollTop = box.scrollHeight;
+
+                // Descifrar mensaje
+                const decRes = await fetch(`${API_URL}/confidentiality/decrypt`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ciphertext: msg.ciphertext })
+                });
+
+                if (decRes.ok) {
+                    const { plaintext } = await decRes.json();
+
+                    // Verificar Integridad
+                    const verRes = await fetch(`${API_URL}/integrity/verify`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ message: plaintext, signature: msg.signature })
+                    });
+                    const { valid } = await verRes.json();
+
+                    // Requisito: Si responde valid: true, cambiar a "Mensaje verificado"
+                    const badge = document.getElementById(`badge-${msg.id}`);
+                    if (valid) {
+                        badge.className = 'badge badge-verified';
+                        badge.innerText = 'Mensaje verificado';
+                        card.classList.add('verified');
+                    } else {
+                        badge.className = 'badge badge-unverified';
+                        badge.innerText = 'ADVERTENCIA: Alterado';
+                        card.classList.add('unverified');
+                    }
+
+                    // Mostrar únicamente el texto descifrado
+                    document.getElementById(`text-${msg.id}`).innerText = plaintext;
+                } else {
+                    document.getElementById(`text-${msg.id}`).innerText = "Error al descifrar";
+                }
+            }
+        } catch (err) {
+            console.error("Error al consultar la BD:", err);
+        }
+    }
+
+    // Consultar mensajes automáticamente cada 2 segundos
+    setInterval(fetchMessages, 2000);
+    fetchMessages();
+</script>
+
+</body>
+</html>
